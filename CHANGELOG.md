@@ -3,6 +3,12 @@
 All notable changes to the MT5 bridge are listed here. Versions are semantic and describe the HTTP API: a MAJOR
 change breaks an endpoint or field, a MINOR change adds one, a PATCH change fixes a defect.
 
+## 1.0.1
+
+- The hermetic stub tests in `stub_tests/` no longer fail in setup on a bridge that has no `_MT5_LOCK`. Run against
+  such a bridge, they now report the defects they pin (overlapping MT5 calls, a shared last error, no reported
+  version) instead of an error. No endpoint or field changes.
+
 ## 1.0.0
 
 First public release.

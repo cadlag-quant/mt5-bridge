@@ -198,8 +198,10 @@ def loaded() -> Iterator[types.SimpleNamespace]:
     sys.path.insert(0, str(BRIDGE_DIR))
     try:
         client_module = importlib.import_module("mt5_client")
-        # A plain lock has no owner check, so each test gets a fresh lock of the kind the module uses.
-        lock_factory = threading.RLock if hasattr(client_module._MT5_LOCK, "_is_owned") else threading.Lock
+        # A plain lock has no owner check, so each test gets a fresh lock of the kind the module uses. A bridge
+        # without the lock is judged against a re-entrant one, so its tests fail on the defect.
+        lock = getattr(client_module, "_MT5_LOCK", threading.RLock())
+        lock_factory = threading.RLock if hasattr(lock, "_is_owned") else threading.Lock
         yield types.SimpleNamespace(
             app=importlib.import_module("app"), client_module=client_module, lock_factory=lock_factory
         )
@@ -220,7 +222,7 @@ def bridge(loaded: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> ty
     client = module.MT5Client()
     fake.lock = loaded.lock_factory()
     monkeypatch.setattr(module, "mt5", fake)
-    monkeypatch.setattr(module, "_MT5_LOCK", fake.lock)
+    monkeypatch.setattr(module, "_MT5_LOCK", fake.lock, raising=False)
     monkeypatch.setattr(module.MT5Client, "_instance", client)
     return types.SimpleNamespace(fake=fake, client=client, app=loaded.app, error_type=module.MT5Error)
 
