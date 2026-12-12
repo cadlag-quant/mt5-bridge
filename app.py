@@ -98,9 +98,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     client = MT5Client.get_instance()
     try:
         client.initialize()
-        logger.info("MT5 bridge started on %s:%d", settings.bridge_host, settings.bridge_port)
+        logger.info("MT5 bridge %s started on %s:%d", BRIDGE_VERSION, settings.bridge_host, settings.bridge_port)
     except MT5Error as e:
-        logger.error("MT5 initialization failed: %s (will start anyway, retry on request)", e)
+        logger.error(
+            "MT5 bridge %s: MT5 initialization failed: %s (will start anyway, retry on request)", BRIDGE_VERSION, e
+        )
     yield
     client.shutdown_mt5()
     logger.info("MT5 bridge shut down")
@@ -181,10 +183,23 @@ def get_client() -> MT5Client:
 
 # ── Endpoints ──
 
+# MT5 stamps its times on the broker server clock and reads a range bound on it. The bridge labels both UTC and
+# shifts neither, so a range bound is the server's wall time with a UTC label.
+RANGE_START_DESCRIPTION = (
+    "Range start (ISO 8601) on the broker server clock: the server's wall time with a UTC label, not true UTC"
+)
+RANGE_END_DESCRIPTION = (
+    "Range end (ISO 8601) on the broker server clock: the server's wall time with a UTC label, not true UTC"
+)
+
 
 @app.get("/health", response_model=HealthResponse)
 def health(client: MT5Client = Depends(get_client)) -> HealthResponse:
-    """Bridge and MT5 connection health check (no API key required)."""
+    """Bridge and MT5 connection health check (no API key required).
+
+    ``server_time`` is the time of the latest EURUSD tick (else GBPUSD, else USDJPY) as an epoch on the broker server
+    clock, so it lags that clock while the market is closed or quiet. ``timestamp`` is the bridge host's true UTC time.
+    """
     try:
         ti = client.get_terminal_info()
         server_time: float | None = None
@@ -246,7 +261,10 @@ def symbols(
 def tick(
     symbol: str, client: MT5Client = Depends(get_client)
 ) -> TickResponse:
-    """Latest tick data (bid, ask, last, volume)."""
+    """Latest tick data (bid, ask, last, volume).
+
+    Times are on the broker server clock under a UTC label, not true UTC.
+    """
     data = client.get_tick(symbol)
     return TickResponse(**data)
 
@@ -259,7 +277,10 @@ def rates(
     count: int = Query(100, ge=1, le=10000, description="Number of bars"),
     client: MT5Client = Depends(get_client),
 ) -> RatesResponse:
-    """OHLCV bars by position and count."""
+    """OHLCV bars by position and count.
+
+    Times are on the broker server clock under a UTC label, not true UTC.
+    """
     bars = client.get_rates(symbol, timeframe, start_pos, count)
     return RatesResponse(
         symbol=symbol,
@@ -273,11 +294,14 @@ def rates(
 def rates_range(
     symbol: str,
     timeframe: int = Query(5, description="MT5 timeframe constant"),
-    start: datetime = Query(..., description="Range start (ISO 8601 UTC)"),
-    end: datetime = Query(..., description="Range end (ISO 8601 UTC)"),
+    start: datetime = Query(..., description=RANGE_START_DESCRIPTION),
+    end: datetime = Query(..., description=RANGE_END_DESCRIPTION),
     client: MT5Client = Depends(get_client),
 ) -> RatesResponse:
-    """OHLCV bars by datetime range."""
+    """OHLCV bars by datetime range.
+
+    The bounds and the bar times are on the broker server clock under a UTC label, not true UTC.
+    """
     bars = client.get_rates_range(symbol, timeframe, start, end)
     return RatesResponse(
         symbol=symbol,
@@ -310,7 +334,10 @@ def positions(
     symbol: str | None = Query(None, description="Filter by symbol"),
     client: MT5Client = Depends(get_client),
 ) -> list[PositionResponse]:
-    """Open positions."""
+    """Open positions.
+
+    Times are on the broker server clock under a UTC label, not true UTC.
+    """
     pos = client.get_positions(symbol)
     return [PositionResponse(**p) for p in pos]
 
@@ -320,29 +347,38 @@ def orders(
     symbol: str | None = Query(None, description="Filter by symbol"),
     client: MT5Client = Depends(get_client),
 ) -> list[OrderResponse]:
-    """Pending orders."""
+    """Pending orders.
+
+    Times are on the broker server clock under a UTC label, not true UTC.
+    """
     ords = client.get_orders(symbol)
     return [OrderResponse(**o) for o in ords]
 
 
 @app.get("/history/orders", response_model=list[OrderResponse])
 def history_orders(
-    start: datetime = Query(..., description="Range start (ISO 8601 UTC)"),
-    end: datetime = Query(..., description="Range end (ISO 8601 UTC)"),
+    start: datetime = Query(..., description=RANGE_START_DESCRIPTION),
+    end: datetime = Query(..., description=RANGE_END_DESCRIPTION),
     client: MT5Client = Depends(get_client),
 ) -> list[OrderResponse]:
-    """Historical orders within a date range."""
+    """Historical orders within a date range.
+
+    The bounds and the order times are on the broker server clock under a UTC label, not true UTC.
+    """
     ords = client.get_history_orders(start, end)
     return [OrderResponse(**o) for o in ords]
 
 
 @app.get("/history/deals", response_model=list[DealResponse])
 def history_deals(
-    start: datetime = Query(..., description="Range start (ISO 8601 UTC)"),
-    end: datetime = Query(..., description="Range end (ISO 8601 UTC)"),
+    start: datetime = Query(..., description=RANGE_START_DESCRIPTION),
+    end: datetime = Query(..., description=RANGE_END_DESCRIPTION),
     client: MT5Client = Depends(get_client),
 ) -> list[DealResponse]:
-    """Historical deals within a date range."""
+    """Historical deals within a date range.
+
+    The bounds and the deal times are on the broker server clock under a UTC label, not true UTC.
+    """
     deals = client.get_history_deals(start, end)
     return [DealResponse(**d) for d in deals]
 
@@ -354,7 +390,7 @@ def history_deals(
 def debug_logs(
     n: int = Query(50, ge=1, le=200, description="Number of recent log lines"),
 ) -> dict[str, Any]:
-    """Return recent bridge log entries (no API key required)."""
+    """Return recent bridge log entries (requires the API key when the bridge has one set)."""
     lines = list(_LOG_BUFFER)[-n:]
     return {"count": len(lines), "lines": lines}
 

@@ -13,10 +13,10 @@ class TestAuthMiddleware:
     PROTECTED_ENDPOINTS = [
         ("GET", "/account"),
         ("GET", "/terminal"),
-        ("GET", "/tick/EURUSD.a"),
-        ("GET", "/symbol/EURUSD.a"),
+        ("GET", "/tick/EURUSD"),
+        ("GET", "/symbol/EURUSD"),
         ("GET", "/symbols"),
-        ("GET", "/rates/EURUSD.a"),
+        ("GET", "/rates/EURUSD"),
         ("GET", "/positions"),
         ("GET", "/orders"),
     ]
@@ -48,7 +48,7 @@ class TestAuthMiddleware:
         self, client: httpx.Client, method: str, path: str
     ) -> None:
         """All protected endpoints should accept a valid API key (not return 401)."""
-        if path == "/rates/EURUSD.a":
+        if path == "/rates/EURUSD":
             resp = client.request(
                 method, path, params={"timeframe": 5, "start_pos": 0, "count": 1}
             )
@@ -71,11 +71,11 @@ class TestAuthMiddleware:
         assert resp.status_code != 401, f"{method} {path} should be open"
 
     def test_order_check_rejects_no_key(self, unauth_client: httpx.Client) -> None:
-        resp = unauth_client.post("/order/check", json={"action": 1, "symbol": "EURUSD.a"})
+        resp = unauth_client.post("/order/check", json={"action": 1, "symbol": "EURUSD"})
         assert resp.status_code == 401
 
     def test_order_send_rejects_no_key(self, unauth_client: httpx.Client) -> None:
-        resp = unauth_client.post("/order/send", json={"action": 1, "symbol": "EURUSD.a"})
+        resp = unauth_client.post("/order/send", json={"action": 1, "symbol": "EURUSD"})
         assert resp.status_code == 401
 
     def test_history_orders_rejects_no_key(self, unauth_client: httpx.Client) -> None:

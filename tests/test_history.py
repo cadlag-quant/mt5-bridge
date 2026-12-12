@@ -79,6 +79,7 @@ class TestHistoryOrders:
             for field in required:
                 assert field in order, f"Missing history order field: {field}"
 
+    @pytest.mark.orders
     def test_history_orders_after_trade(
         self, client: httpx.Client, symbol: str
     ) -> None:
@@ -182,6 +183,7 @@ class TestHistoryDeals:
             for field in required:
                 assert field in deal, f"Missing history deal field: {field}"
 
+    @pytest.mark.orders
     def test_history_deals_after_trade(
         self, client: httpx.Client, symbol: str
     ) -> None:

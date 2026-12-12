@@ -25,6 +25,10 @@ logger = logging.getLogger("mt5_bridge.client")
 
 # The MetaTrader5 module is process-global and not thread-safe, so one re-entrant lock covers every call into it.
 _MT5_LOCK = threading.RLock()
+
+# MT5 stamps every time it returns (ticks, bars, positions, orders and deals) on the broker server clock, and reads a
+# range bound on it. The bridge labels those times UTC and shifts none of them, so a client that needs true UTC
+# subtracts the server's offset. A label changed here would break clients that already correct for the offset.
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 

@@ -11,5 +11,13 @@ if not exist ".venv\Scripts\mt5-bridge-supervisor.exe" (
     copy /Y ".venv\Scripts\python.exe" ".venv\Scripts\mt5-bridge-supervisor.exe" >nul
 )
 
-echo [MT5 Bridge] Starting supervisor on port 18813...
+REM Read the supervisor port from the same settings the supervisor uses (environment, then .env, then 18813).
+set "SUPERVISOR_PORT_IN_USE="
+for /f "delims=" %%p in ('.venv\Scripts\python.exe -c "from config import settings; print(settings.supervisor_port)" 2^>nul') do set "SUPERVISOR_PORT_IN_USE=%%p"
+
+if defined SUPERVISOR_PORT_IN_USE (
+    echo [MT5 Bridge] Starting supervisor on port %SUPERVISOR_PORT_IN_USE%...
+) else (
+    echo [MT5 Bridge] Starting supervisor; its log gives the port and the bridge version...
+)
 .venv\Scripts\mt5-bridge-supervisor.exe supervisor.py

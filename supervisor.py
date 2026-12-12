@@ -232,6 +232,14 @@ def _close_log_file() -> None:
         child.log_file_handle = None
 
 
+def _reported_version(resp: httpx.Response) -> str:
+    """The bridge version a /health response reports, or "unknown" when it reports none."""
+    try:
+        return str(resp.json()["bridge_version"])
+    except (ValueError, KeyError, TypeError):
+        return "unknown"
+
+
 def _check_health(retries: int | None = None, interval: float | None = None) -> bool:
     """Poll the child's /health endpoint until it responds or retries exhausted."""
     retries = retries or settings.supervisor_health_retries
@@ -247,7 +255,7 @@ def _check_health(retries: int | None = None, interval: float | None = None) -> 
         try:
             resp = httpx.get(url, timeout=5.0)
             if resp.status_code == 200:
-                logger.info("Health check passed on attempt %d", attempt)
+                logger.info("Health check passed on attempt %d: bridge version %s", attempt, _reported_version(resp))
                 return True
         except httpx.ConnectError:
             pass

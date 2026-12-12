@@ -40,7 +40,7 @@ BRIDGE_HOST = "localhost" if _raw_host == "0.0.0.0" else _raw_host
 BRIDGE_PORT = int(os.getenv("BRIDGE_PORT", "18812"))
 SUPERVISOR_PORT = int(os.getenv("SUPERVISOR_PORT", "18813"))
 API_KEY = os.getenv("BRIDGE_API_KEY", "")
-TEST_SYMBOL = "EURUSD.a"
+TEST_SYMBOL = "EURUSD"
 
 BRIDGE_BASE_URL = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}"
 SUPERVISOR_BASE_URL = f"http://{BRIDGE_HOST}:{SUPERVISOR_PORT}"

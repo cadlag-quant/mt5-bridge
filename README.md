@@ -25,7 +25,7 @@ Windows Host                                Docker (Linux)
 The bridge runs natively on Windows using the official `MetaTrader5` Python package.
 A **supervisor process** (`supervisor.py`) manages the bridge app as a child process,
 providing remote restart and status monitoring.  A client connects to
-`:18812` for market data/trading and `:18813` for process management.
+`:18812` (`BRIDGE_PORT`) for market data/trading and `:18813` (`SUPERVISOR_PORT`, default) for process management.
 
 ## Prerequisites
 
@@ -61,6 +61,18 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 
 Place the key in `.env` as `BRIDGE_API_KEY` and give the same key to each client.
 
+### Supervisor Settings
+
+The supervisor reads four settings from `.env` too. `.env.example` lists each at its default; change one only to suit
+your machine.
+
+| Setting | Default | Effect |
+|---------|---------|--------|
+| `SUPERVISOR_PORT` | `18813` | Port of the management API (`/status`, `/restart`, `/shutdown`); it listens on `BRIDGE_HOST`. |
+| `SUPERVISOR_HEALTH_RETRIES` | `10` | `/health` checks after a start or restart before the supervisor reports a failure. |
+| `SUPERVISOR_HEALTH_INTERVAL` | `2.0` | Seconds between those checks. With the retries, it sets how long a start can take before the supervisor gives up. |
+| `SUPERVISOR_SHUTDOWN_TIMEOUT` | `10` | Seconds a stop waits for the bridge to exit before it is force-killed. |
+
 ## Running
 
 ### Option A: One-click launcher (recommended)
@@ -71,7 +83,9 @@ Place the key in `.env` as `BRIDGE_API_KEY` and give the same key to each client
 
 This launches the supervisor, which spawns the bridge app; the bridge starts the
 MT5 terminal named by `MT5_PATH` when it connects.  The console window title is set to
-**"MT5-Bridge-Supervisor"** for easy identification in Task Manager.
+**"MT5-Bridge-Supervisor"** for easy identification in Task Manager. The launcher prints the supervisor port it will
+use, read from the same settings as the supervisor (the `SUPERVISOR_PORT` environment variable, then `.env`, then
+18813).
 
 ### Option B: Manual start (supervisor)
 
@@ -82,7 +96,8 @@ MT5 terminal named by `MT5_PATH` when it connects.  The console window title is 
    .venv\Scripts\activate
    python supervisor.py
    ```
-   The supervisor starts on `:18813` and spawns the bridge app on `:18812`.
+   The supervisor starts on `SUPERVISOR_PORT` (default `:18813`) and spawns the bridge app on `BRIDGE_PORT` (default
+   `:18812`).
 
 ### Option C: Direct app start (no supervisor)
 
@@ -112,9 +127,9 @@ Once running, visit **http://localhost:18812/docs** for interactive Swagger UI.
 | Method | Path | Description | Auth |
 |--------|------|-------------|------|
 | GET | `/health` | Bridge version (`bridge_version`) + MT5 status | No |
-| GET | `/account` | Account info (balance, equity, margin) | Yes |
+| GET | `/account` | Account info (balance, equity, margin, `margin_mode`) | Yes |
 | GET | `/terminal` | Terminal state | Yes |
-| GET | `/symbol/{symbol}` | Symbol metadata | Yes |
+| GET | `/symbol/{symbol}` | Symbol metadata (including `trade_calc_mode`, `trade_tick_value`, `trade_tick_size`) | Yes |
 | GET | `/symbols?group=` | Symbol list | Yes |
 | GET | `/tick/{symbol}` | Latest tick (bid/ask) | Yes |
 | GET | `/rates/{symbol}?timeframe=5&start_pos=0&count=100` | OHLCV bars by position | Yes |
@@ -128,6 +143,26 @@ Once running, visit **http://localhost:18812/docs** for interactive Swagger UI.
 
 **Auth:** Send `X-API-Key: <your-key>` header. The `/health` endpoint is unauthenticated.
 
+### Clocks
+
+MT5 stamps every time it returns on the trade server's wall clock, not on UTC. The bridge passes those times on
+unchanged and writes each with a UTC label (`+00:00` or `Z`), so the digits are the server's wall time:
+
+- `time` of a tick, a bar, a position and a deal, and `time_setup` of an order, in the responses of `/tick`, `/rates`,
+  `/rates-range`, `/positions`, `/orders`, `/history/orders` and `/history/deals`.
+- `start` and `end` of `/rates-range`, `/history/orders` and `/history/deals`. MT5 reads a bound on the server clock,
+  so pass the server's wall time with a UTC label.
+- `server_time` of `/health`: the time of the latest tick of EURUSD (else GBPUSD, else USDJPY), as an epoch on the
+  same clock.
+
+Only `timestamp` in `/health` and in an error body is true UTC, read from the bridge host's clock.
+
+To get true UTC from a returned time, subtract the server's offset from UTC; to ask for a range in true UTC, add the
+offset to each bound. `server_time` can show the offset, but it is the time of the latest tick, so it lags the server
+clock while that market is closed or quiet. Take the offset from it only when `server_time` advanced between two reads a
+short time apart and its difference from a UTC clock is within a few seconds of a multiple of 15 minutes; otherwise keep
+the last good offset. Some servers change their offset with daylight saving, so read it again when it may have changed.
+
 ### Concurrency
 
 The MetaTrader5 Python module is not thread-safe, so the bridge takes one process-wide lock around every MT5 call:
@@ -138,11 +173,12 @@ requests reach MT5 one at a time, in any order. A long MT5 call (an order, for e
 
 The bridge version is in the `VERSION` file, `GET /health` reports it as `bridge_version`, and `CHANGELOG.md` lists
 each release. Versions are semantic and describe the HTTP API: a MAJOR change breaks an endpoint or field, a MINOR
-change adds one, a PATCH change fixes a defect.
+change adds one, a PATCH change fixes a defect. The running version is also in the console log: the bridge's start
+line names it, and the supervisor's health-check line gives the version the bridge answered with.
 
-### Supervisor Management API (port 18813)
+### Supervisor Management API (port `SUPERVISOR_PORT`, default 18813)
 
-Once running, visit **http://localhost:18813/docs** for interactive Swagger UI.
+Once running, visit **http://localhost:18813/docs** (the default port) for interactive Swagger UI.
 
 | Method | Path | Description | Auth |
 |--------|------|-------------|------|
@@ -209,7 +245,9 @@ print(client.get("/tick/EURUSD").json())
 ### Stub tests (no terminal or running bridge needed)
 
 `stub_tests/` replaces the MetaTrader5 module with a stand-in and checks that MT5 calls never overlap, that a
-reconnect holds the lock, and that `/health` reports the version. Run it from the bridge folder:
+reconnect holds the lock, that `/health` reports the version, and that the account and symbol responses carry
+`margin_mode`, `trade_calc_mode`, `trade_tick_value` and `trade_tick_size` (null when MT5 gives none). Run it from the
+bridge folder:
 
 ```powershell
 python -m pytest stub_tests
@@ -218,6 +256,8 @@ python -m pytest stub_tests
 The suite in `tests/` runs against a live bridge (`pytest` with no path runs only that suite).
 
 ### From Windows (PowerShell)
+
+The examples use the default ports; use your `BRIDGE_PORT` and `SUPERVISOR_PORT` if you changed them.
 
 ```powershell
 # Health (no API key needed)
@@ -260,7 +300,7 @@ curl http://host.docker.internal:18813/status
 | Problem | Solution |
 |---------|----------|
 | `MT5 initialize failed` | Ensure MT5 terminal is open and logged in. Check `.env` path and credentials. |
-| `Connection refused` from container | Ensure bridge is running. Check Windows Firewall allows ports 18812 and 18813. |
+| `Connection refused` from container | Ensure bridge is running. Check Windows Firewall allows `BRIDGE_PORT` and `SUPERVISOR_PORT` (defaults 18812 and 18813). |
 | `host.docker.internal` not resolving | Verify Docker Desktop is running. Check `extra_hosts` in `docker-compose.yml`. |
 | `401 Invalid API key` | Check `X-API-Key` header matches `BRIDGE_API_KEY` in `.env`. |
 | `502 symbol not found` | Symbol may require suffix (e.g., `EURUSD.a`). Check MT5 Market Watch. |

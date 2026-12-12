@@ -4,7 +4,7 @@
 Covers: order check, market buy/sell, pending orders (limit/stop),
 modify SL/TP, cancel pending, close positions, close-by, and partial close.
 
-Uses EURUSD.a with MT5 trade action constants.
+Uses EURUSD with MT5 trade action constants.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ import httpx
 import pytest
 
 from helpers import resolve_filling_type
+
+pytestmark = pytest.mark.orders
 
 # ── MT5 trade action constants ──
 TRADE_ACTION_DEAL = 1       # Market order
@@ -927,7 +929,7 @@ class TestPositionsEndpoint:
 
     def test_empty_positions_for_unused_symbol(self, client: httpx.Client) -> None:
         """Filtering by a symbol with no positions should return empty list."""
-        positions = get_positions(client, "XAUUSD.a")
+        positions = get_positions(client, "XAUUSD")
         # Might have positions, but unlikely in clean state
         assert isinstance(positions, list)
 

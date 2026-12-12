@@ -47,6 +47,8 @@ class AccountInfoResponse(BaseModel):
     name: str
     company: str
     trade_mode: int
+    # The account's margin mode as MT5 reports it: 0 netting, 1 exchange, 2 hedging. Null when the build gives none.
+    margin_mode: int | None = None
 
 
 class TerminalInfoResponse(BaseModel):
@@ -76,6 +78,11 @@ class SymbolInfoResponse(BaseModel):
     visible: bool
     currency_base: str
     currency_profit: str
+    # How MT5 computes profit for the symbol (its calculation mode, 0 for forex) and the tick size and tick value
+    # that mode uses. Each is null when the build gives none.
+    trade_calc_mode: int | None = None
+    trade_tick_value: float | None = None
+    trade_tick_size: float | None = None
 
 
 class TickResponse(BaseModel):

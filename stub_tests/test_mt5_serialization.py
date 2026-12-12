@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Cadlag. Licensed under Apache 2.0.
-"""Hermetic tests of the bridge's MT5 access: serialization, reconnect and the version report.
+"""Hermetic tests of the bridge's MT5 access: serialization, reconnect, the version report, the response fields and
+the version in the start logs.
 
 A stand-in ``MetaTrader5`` module replaces the real one for the whole module, so these tests need no terminal,
 no running bridge and no ``.env``. They sit apart from ``tests/``, which runs against a live bridge and skips
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import logging
 import re
 import sys
 import threading
@@ -171,14 +173,21 @@ def run_together(jobs: list[Callable[[], Any]], timeout: float = 5.0) -> list[An
     return outcomes
 
 
-def get_health(bridge: types.SimpleNamespace) -> Any:
-    """Return the ``/health`` response; a request that does not finish within 5 s fails the test."""
+def get_path(bridge: types.SimpleNamespace, path: str) -> Any:
+    """Return the response to a GET of ``path``; a request that does not finish within 5 s fails the test."""
 
     client = TestClient(bridge.app.app)
-    (response,) = run_together([lambda: client.get("/health")])
+    headers = {"X-API-Key": bridge.app.settings.bridge_api_key}
+    (response,) = run_together([lambda: client.get(path, headers=headers)])
     if isinstance(response, BaseException):
         raise response
     return response
+
+
+def get_health(bridge: types.SimpleNamespace) -> Any:
+    """Return the ``/health`` response."""
+
+    return get_path(bridge, "/health")
 
 
 def raised(outcomes: list[Any]) -> list[BaseException]:
@@ -330,3 +339,123 @@ def test_health_reports_the_version_while_mt5_is_down(bridge: types.SimpleNamesp
 
 def test_the_api_document_carries_the_version_file_version(bridge: types.SimpleNamespace) -> None:
     assert bridge.app.app.version == version()
+
+
+ACCOUNT_FIELDS: dict[str, Any] = {
+    "login": 1,
+    "server": "stub",
+    "balance": 1.0,
+    "equity": 1.0,
+    "margin": 0.0,
+    "margin_free": 1.0,
+    "margin_level": 0.0,
+    "leverage": 100,
+    "currency": "USD",
+    "name": "stub",
+    "company": "stub",
+    "trade_mode": 0,
+}
+SYMBOL_FIELDS: dict[str, Any] = {
+    "name": "EURUSD",
+    "description": "Euro vs US Dollar",
+    "point": 1e-05,
+    "digits": 5,
+    "spread": 10,
+    "trade_contract_size": 100000.0,
+    "volume_min": 0.01,
+    "volume_max": 100.0,
+    "volume_step": 0.01,
+    "trade_mode": 4,
+    "visible": True,
+    "currency_base": "EUR",
+    "currency_profit": "USD",
+}
+SYMBOL_ADDED: dict[str, Any] = {"trade_calc_mode": 0, "trade_tick_value": 1.0, "trade_tick_size": 1e-05}
+# endpoint, MT5 call, the fields an older MT5 build returns, the fields added to the response
+ADDED_FIELDS = {
+    "account": ("/account", "account_info", ACCOUNT_FIELDS, {"margin_mode": 2}),
+    "symbol": ("/symbol/EURUSD", "symbol_info", SYMBOL_FIELDS, SYMBOL_ADDED),
+    "symbols": ("/symbols", "symbols_get", SYMBOL_FIELDS, SYMBOL_ADDED),
+}
+
+
+def serve_fields(
+    bridge: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str, fields: dict[str, Any]
+) -> dict[str, Any]:
+    """Answer the endpoint of ``kind`` with an MT5 reply holding ``fields``; return its one JSON row."""
+
+    path, call, _older, _added = ADDED_FIELDS[kind]
+    reply = namedtuple("Reply", fields)(**fields)
+    monkeypatch.setitem(RESULTS, call, [reply] if kind == "symbols" else reply)
+    response = get_path(bridge, path)
+    assert response.status_code == 200
+    body = response.json()
+    row: dict[str, Any] = body[0] if isinstance(body, list) else body
+    return row
+
+
+@pytest.mark.parametrize("kind", sorted(ADDED_FIELDS))
+def test_the_added_fields_are_reported_when_mt5_gives_them(
+    bridge: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _path, _call, older, added = ADDED_FIELDS[kind]
+    row = serve_fields(bridge, monkeypatch, kind, {**older, **added})
+    assert {name: row[name] for name in added} == added
+
+
+@pytest.mark.parametrize("kind", sorted(ADDED_FIELDS))
+def test_the_added_fields_are_null_when_the_mt5_build_gives_none(
+    bridge: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _path, _call, older, added = ADDED_FIELDS[kind]
+    row = serve_fields(bridge, monkeypatch, kind, dict(older))
+    assert {name: row.get(name, "missing") for name in added} == dict.fromkeys(added)
+
+
+@pytest.mark.parametrize("mt5_up", [True, False])
+def test_the_bridge_start_log_names_the_version(
+    bridge: types.SimpleNamespace, caplog: pytest.LogCaptureFixture, mt5_up: bool
+) -> None:
+    if not mt5_up:
+        bridge.fake.failing.add("initialize")
+    with caplog.at_level(logging.INFO, logger="mt5_bridge"), TestClient(bridge.app.app):
+        pass
+    lines = [record.getMessage() for record in caplog.records if record.name == "mt5_bridge"]
+    assert any(version() in line for line in lines)
+
+
+@pytest.fixture
+def supervisor_module() -> Iterator[types.ModuleType]:
+    """Import the supervisor, which needs no MT5, then put ``sys.modules`` back as it was."""
+
+    names = ("supervisor", "config")
+    saved = {name: sys.modules.pop(name, None) for name in names}
+    sys.path.insert(0, str(BRIDGE_DIR))
+    try:
+        yield importlib.import_module("supervisor")
+    finally:
+        sys.path.remove(str(BRIDGE_DIR))
+        for name, module in saved.items():
+            sys.modules.pop(name, None)
+            if module is not None:
+                sys.modules[name] = module
+
+
+@pytest.mark.parametrize(
+    ("answer", "named"),
+    [({"bridge_version": "9.9.9"}, "9.9.9"), ({"status": "ok"}, "unknown"), ("not json", "unknown")],
+)
+def test_the_supervisor_health_line_names_the_version_the_bridge_answered(
+    supervisor_module: types.ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    answer: Any,
+    named: str,
+) -> None:
+    http = supervisor_module.httpx
+    reply = http.Response(200, text=answer) if isinstance(answer, str) else http.Response(200, json=answer)
+    monkeypatch.setattr(http, "get", lambda *_args, **_kwargs: reply)
+    monkeypatch.setattr(supervisor_module.child, "process", None)
+    with caplog.at_level(logging.INFO, logger="mt5_supervisor"):
+        assert supervisor_module._check_health(retries=1, interval=0.01)
+    assert any(named in record.getMessage() for record in caplog.records if record.name == "mt5_supervisor")
